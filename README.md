@@ -6,7 +6,7 @@ After a one-off install, `git worktree add` automatically:
 
 - copies `.env` (and `.env.testing`, if you have one) from the main checkout
 - gives the worktree its own MySQL/MariaDB test and development databases, so parallel worktrees (and AI agents running migrations in them) never touch each other's data or the main checkout's
-- runs `composer install`, and your JavaScript package manager's install when there's a `package.json`
+- runs `composer install`, and your JavaScript package manager's install in the background, starting from copies of the main checkout's `vendor/` and `node_modules`
 
 It works with native PHP (Herd, Valet), Docker Compose, Laravel Sail or any Docker image. Laravel isn't required.
 
@@ -69,10 +69,14 @@ To use one command in every checkout, e.g. `bash vendor/bin/worktree php vendor/
 1. Copies `.env`, `.env.testing` (or `.env.testing.example`) and any `WORKTREE_COPY_FILES` from the main checkout, if the worktree doesn't have them.
 2. Points them at the worktree's own databases (see below), before anything else runs.
 3. Docker Compose only: starts the worktree's own stack with `docker compose -p <project>-<worktree> up -d`, and writes that project and its compose files into `.env` for `sail` and `docker compose`.
-4. Runs `composer install`.
+4. Runs `composer install`, starting from a copy of the main checkout's `vendor/`, so only what the branch changed is installed.
 5. Creates the test and development databases. A new development database is migrated and seeded; an existing one is only migrated.
-6. If there's a `package.json`, runs `npm install` (or `pnpm`, `yarn` or `bun`, by lockfile). A failure here only warns.
+6. If there's a `package.json`, copies the main checkout's `node_modules`, then runs `npm install` (or `pnpm`, `yarn` or `bun`, by lockfile). The install is skipped when `package.json` and the lockfile match the main checkout's. A failure here only warns.
 7. Runs `WORKTREE_POST_SETUP_COMMAND`, if set (e.g. `npm run build`, so tests that render `@vite` find a manifest). A failure here only warns.
+
+Steps 6 and 7 run in the background, so `git worktree add` doesn't wait for them. `vendor/bin/worktree test`, JavaScript commands (`npm`, `npx`, `node`, ...) and their `sail` equivalents wait until they're done; anything else runs straight away. Their log is `.git/worktrees/<worktree>/worktree-isolation.background-setup.log`. `php artisan test` run directly doesn't wait.
+
+Copies are cloned on filesystems that support it (APFS, Btrfs, XFS), so they're fast and take no extra space. `node_modules` holds binaries for the OS that installed it, so install the main checkout's from the runtime, e.g. `sail npm install`, not on a Mac host.
 8. Runs `vendor/bin/worktree prune` in the background, without fetching or asking, at most once an hour. Its log is `.git/worktree-isolation/prune.log`.
 
 `prune` finds worktrees whose branch is merged into origin's default branch, or `WORKTREE_PRUNE_BRANCH` (squash merges included), or that have had no git activity for `WORKTREE_PRUNE_AFTER` days (default 7), and removes them with their Compose stacks and databases. Branches are kept, so `git worktree add <path> <branch>` brings one back. Worktrees with uncommitted changes are never removed.
@@ -124,6 +128,8 @@ WORKTREE_DEV_DB_PER_WORKTREE=true
 # WORKTREE_DEV_DB_SEED_COMMAND=php artisan db:seed --no-interaction      # empty to skip
 
 # WORKTREE_POST_SETUP_COMMAND=   # run at the end of setup, e.g. npm run build
+# WORKTREE_JS_IN_BACKGROUND=true    # false: setup waits for the JavaScript install and post-setup command
+# WORKTREE_COPY_DEPENDENCIES=true   # false: install vendor/ and node_modules from scratch
 
 # WORKTREE_TESTING_ENV_FILE=.env.testing
 # WORKTREE_TESTING_ENV_EXAMPLE=.env.testing.example

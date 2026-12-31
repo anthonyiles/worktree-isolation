@@ -51,7 +51,9 @@ git worktree add ../worktrees/<project>/<branch> -b <branch>
 
 A post-checkout hook bootstraps the new worktree automatically: dependencies, env
 files and per-worktree databases. Don't copy `.env` files or run `composer install`
-yourself.
+yourself. The JavaScript install and build may still be running in the background
+when `git worktree add` returns; `vendor/bin/worktree test` and `vendor/bin/worktree npm ...`
+wait for them, so start working straight away.
 
 Setup removes merged and long-idle worktrees on its own, in the background. Don't run
 `vendor/bin/worktree prune` or `clean` unless asked, since other worktrees may be in use.

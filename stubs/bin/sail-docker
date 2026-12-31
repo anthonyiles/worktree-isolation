@@ -72,5 +72,9 @@ done
 [[ $# -ge 2 && "$1" == "$APP_SERVICE" ]] || unsupported
 shift
 
+# E.g. sail npm run lint or sail test, from a git hook.
+if needs_background_setup "$@"; then
+    wait_for_background_setup
+fi
 validate_runtime
 exec_in_docker_image ${ARGS[@]+"${ARGS[@]}"} -- "$@"

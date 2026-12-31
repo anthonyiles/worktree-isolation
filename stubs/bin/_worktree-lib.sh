@@ -1012,6 +1012,90 @@ run_in_runtime() (
     esac
 )
 
+# Usage: copy_from_main_checkout DIR
+# Copies the main checkout's DIR (vendor, node_modules) into a worktree that
+# has none, so an install only changes what the branch changed instead of
+# downloading everything. Files are cloned where the filesystem can (APFS,
+# Btrfs, XFS), which is fast and takes no extra space. Fails when there's
+# nothing to copy, the worktree already has DIR, or the copy fails.
+copy_from_main_checkout() {
+    local src="$MAIN_DIR/$1" dst="$PROJECT_ROOT/$1" tmp clone=(--reflink=auto)
+    [[ -d "$src" && ! -e "$dst" ]] || return 1
+    tmp="$dst.worktree-copy.$$"
+    [[ "$(uname)" != Darwin ]] || clone=(-c)
+    if ! cp -RP "${clone[@]}" "$src" "$tmp" 2> /dev/null; then
+        rm -rf "$tmp"
+        if ! cp -RP "$src" "$tmp"; then
+            rm -rf "$tmp"
+            return 1
+        fi
+    fi
+    mv "$tmp" "$dst"
+}
+
+# Usage: same_as_main_checkout FILE...
+# Whether each FILE is identical in the worktree and the main checkout, or
+# missing from both.
+same_as_main_checkout() {
+    local file
+    for file in "$@"; do
+        [[ -e "$MAIN_DIR/$file" || -e "$PROJECT_ROOT/$file" ]] || continue
+        cmp -s "$MAIN_DIR/$file" "$PROJECT_ROOT/$file" || return 1
+    done
+}
+
+# Setup can run the JavaScript install and the post-setup command in the
+# background (see worktree-setup). This file, in the worktree's git dir,
+# holds "running" or "exit <status>", next to the job's .pid and .log.
+background_setup_file() {
+    echo "$CHECKOUT_GIT_DIR/worktree-isolation.background-setup"
+}
+
+# Usage: needs_background_setup COMMAND [ARGS...]
+# JavaScript tools and test runners need what the background job installs or
+# builds: node_modules, or e.g. the Vite manifest from npm run build.
+needs_background_setup() {
+    case "${1##*/}" in
+        npm|npx|pnpm|pnpx|yarn|bun|bunx|node|vite|vitest|pest|phpunit)
+            return 0
+            ;;
+        php)
+            [[ "${2:-}" == artisan && "${3:-}" == test ]] || [[ "${2:-}" == vendor/bin/pest || "${2:-}" == vendor/bin/phpunit ]]
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Waits for setup's background job, if it's still running. A failure only
+# warns, so the command that fixes it (e.g. npm install) still runs. Once
+# the job has finished and been reported, its state file goes.
+wait_for_background_setup() {
+    local file state pid said=false
+    file="$(background_setup_file)"
+    [[ -f "$file" ]] || return 0
+    while state="$(head -n 1 "$file" 2> /dev/null)" && [[ "$state" == running ]]; do
+        pid="$(head -n 1 "$file.pid" 2> /dev/null)" || pid=""
+        if [[ -n "$pid" ]] && ! kill -0 "$pid" 2> /dev/null; then
+            # It may have finished since the state was read.
+            state="$(head -n 1 "$file" 2> /dev/null)" || state=""
+            [[ "$state" != running ]] || state="stopped"
+            break
+        fi
+        if [[ "$said" == false ]]; then
+            echo "Waiting for setup to finish in the background (log: $file.log)..." >&2
+            said=true
+        fi
+        sleep 1
+    done
+    [[ -n "$state" ]] || return 0
+    if [[ "$state" != "exit 0" ]]; then
+        echo "Warning: setup's background steps failed ($state). See $file.log" >&2
+    fi
+    rm -f "$file" "$file.pid"
+}
+
 # Dotenv values are parsed, never sourced: .env files aren't guaranteed to be
 # valid shell (e.g. APP_NAME=My App), and sourcing would expand $ and
 # backticks. A quoted value is taken verbatim up to its closing quote; an

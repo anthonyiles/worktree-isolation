@@ -29,6 +29,8 @@ DEV_DB_MIGRATE_COMMAND="${WORKTREE_DEV_DB_MIGRATE_COMMAND-php artisan migrate --
 DEV_DB_SEED_COMMAND="${WORKTREE_DEV_DB_SEED_COMMAND-php artisan db:seed --no-interaction}"
 DB_WAIT_SECONDS="${WORKTREE_DB_WAIT_SECONDS:-30}"
 POST_SETUP_COMMAND="${WORKTREE_POST_SETUP_COMMAND:-}"
+COPY_DEPENDENCIES="${WORKTREE_COPY_DEPENDENCIES:-true}"
+JS_IN_BACKGROUND="${WORKTREE_JS_IN_BACKGROUND:-true}"
 
 # ---------------------------------------------------------------------------
 # 1. Resolve the main checkout
@@ -38,6 +40,8 @@ if in_main_checkout; then
     exit 0
 fi
 MAIN_REPO="$(main_checkout_dir)"
+# A re-run waits for the last run's background steps.
+wait_for_background_setup
 
 # ---------------------------------------------------------------------------
 # 2. Validate runtime and prerequisites
@@ -154,8 +158,14 @@ fi
 # ---------------------------------------------------------------------------
 # 5. Install Composer dependencies
 # ---------------------------------------------------------------------------
+# Starting from the main checkout's vendor/, composer install only changes
+# what the branch changed. It still runs, for the branch's own changes and
+# Composer's scripts.
 echo ""
 echo "Installing Composer dependencies..."
+if [[ "$COPY_DEPENDENCIES" == true ]] && copy_from_main_checkout vendor; then
+    echo "Copied vendor from the main checkout."
+fi
 run_in_runtime composer install --no-interaction --no-progress
 
 # Sail 1.55+ reaches docker through SAIL_DOCKER_BINARY, read from .env, so an
@@ -240,11 +250,14 @@ if [[ "$DEV_DB_PER_WORKTREE" == true ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 7. Install JavaScript dependencies
+# 7. JavaScript dependencies
 # ---------------------------------------------------------------------------
 # A new worktree has no node_modules, so Vite and the like can't build
-# without this. Skipped for projects without a package.json, and only warns
-# on failure (e.g. no Node in the runtime image).
+# without this. Skipped for projects without a package.json. The main
+# checkout's node_modules is copied first; when the branch has the same
+# package.json and lockfile, that's all it needs. Workspaces have more
+# node_modules than the root one, so they're always installed.
+JS_INSTALL=()
 if [[ -f "$PROJECT_ROOT/package.json" ]]; then
     if [[ -f "$PROJECT_ROOT/pnpm-lock.yaml" ]]; then
         JS_INSTALL=(pnpm install)
@@ -255,20 +268,68 @@ if [[ -f "$PROJECT_ROOT/package.json" ]]; then
     else
         JS_INSTALL=(npm install --no-progress)
     fi
-    echo ""
-    echo "Installing JavaScript dependencies (${JS_INSTALL[0]})..."
-    run_in_runtime "${JS_INSTALL[@]}" || echo "Warning: ${JS_INSTALL[*]} failed; run it with vendor/bin/worktree ${JS_INSTALL[*]}" >&2
+    if [[ "$COPY_DEPENDENCIES" == true ]] && copy_from_main_checkout node_modules; then
+        echo ""
+        echo "Copied node_modules from the main checkout."
+        if same_as_main_checkout package.json package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb .npmrc &&
+            [[ ! -f "$PROJECT_ROOT/pnpm-workspace.yaml" ]] && ! grep -q '"workspaces"' "$PROJECT_ROOT/package.json"; then
+            echo "package.json and the lockfile match the main checkout's, so ${JS_INSTALL[0]} install isn't needed."
+            JS_INSTALL=()
+        fi
+    fi
 fi
 
 # ---------------------------------------------------------------------------
-# 8. Project-specific setup
+# 8. The JavaScript install and project-specific setup
 # ---------------------------------------------------------------------------
-# E.g. npm run build: public/build is git-ignored, so a new worktree has no
-# Vite manifest for tests that render @vite. Only warns on failure.
-if [[ -n "$POST_SETUP_COMMAND" ]]; then
-    echo ""
-    echo "Running: $POST_SETUP_COMMAND"
-    run_in_runtime sh -c "$POST_SETUP_COMMAND" || echo "Warning: $POST_SETUP_COMMAND failed." >&2
+# The post-setup command is e.g. npm run build: public/build is git-ignored,
+# so a new worktree has no Vite manifest for tests that render @vite.
+# Failures only warn (e.g. no Node in the runtime image).
+install_js_and_run_post_setup() {
+    local status=0
+    if [[ ${#JS_INSTALL[@]} -gt 0 ]]; then
+        echo ""
+        echo "Installing JavaScript dependencies (${JS_INSTALL[0]})..."
+        if ! run_in_runtime "${JS_INSTALL[@]}"; then
+            echo "Warning: ${JS_INSTALL[*]} failed; run it with vendor/bin/worktree ${JS_INSTALL[*]}" >&2
+            status=1
+        fi
+    fi
+    if [[ -n "$POST_SETUP_COMMAND" ]]; then
+        echo ""
+        echo "Running: $POST_SETUP_COMMAND"
+        if ! run_in_runtime sh -c "$POST_SETUP_COMMAND"; then
+            echo "Warning: $POST_SETUP_COMMAND failed." >&2
+            status=1
+        fi
+    fi
+    return "$status"
+}
+
+# Little else needs them, so by default they run in the background and
+# `git worktree add` returns once Composer and the databases are done.
+# JavaScript commands and tests run through vendor/bin/worktree or Sail wait
+# for them (see needs_background_setup). HUP is ignored, as nohup would, so
+# closing the terminal doesn't stop them.
+if [[ ${#JS_INSTALL[@]} -gt 0 || -n "$POST_SETUP_COMMAND" ]]; then
+    if [[ "$JS_IN_BACKGROUND" == true ]]; then
+        BACKGROUND_SETUP="$(background_setup_file)"
+        echo running > "$BACKGROUND_SETUP"
+        (
+            trap '' HUP
+            status=0
+            install_js_and_run_post_setup || status=$?
+            echo "exit $status" > "$BACKGROUND_SETUP"
+        ) > "$BACKGROUND_SETUP.log" 2>&1 < /dev/null &
+        echo "$!" > "$BACKGROUND_SETUP.pid"
+        STEPS="${JS_INSTALL[*]+${JS_INSTALL[*]}}"
+        [[ -z "$POST_SETUP_COMMAND" ]] || STEPS="${STEPS:+$STEPS and }$POST_SETUP_COMMAND"
+        echo ""
+        echo "Running $STEPS in the background (log: $BACKGROUND_SETUP.log)."
+        echo "JavaScript commands and tests run through vendor/bin/worktree wait for it."
+    else
+        install_js_and_run_post_setup || true
+    fi
 fi
 
 # ---------------------------------------------------------------------------
