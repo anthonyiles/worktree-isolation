@@ -315,3 +315,15 @@ XML
     [[ "$first" =~ ^[0-9a-f]{4}$ ]]
     [ "$(clone_id)" = "$first" ]
 }
+
+@test "JavaScript tools and test runners wait for setup's background steps, other commands don't" {
+    for command in "npm run lint" "npx eslint ." "pnpm build" "yarn test" "bun test" "node build.js" \
+        "php artisan test" "php vendor/bin/pest" "php vendor/bin/phpunit" "vendor/bin/pest"; do
+        # shellcheck disable=SC2086 # one argument per word
+        needs_background_setup $command || { echo "$command"; false; }
+    done
+    for command in "php artisan migrate" "php vendor/bin/pint --dirty" "composer install" "php artisan tinker"; do
+        # shellcheck disable=SC2086 # one argument per word
+        ! needs_background_setup $command || { echo "$command"; false; }
+    done
+}

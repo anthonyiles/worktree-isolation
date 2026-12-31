@@ -91,6 +91,9 @@ if in_runtime; then
     cd "$PROJECT_ROOT"
     exec "$COMMAND" "$@"
 fi
+if needs_background_setup "$COMMAND" "$@"; then
+    wait_for_background_setup
+fi
 validate_runtime
 
 # .env.testing is deliberately not loaded: passthrough runs against the app's

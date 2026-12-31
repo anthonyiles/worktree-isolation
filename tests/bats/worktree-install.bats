@@ -75,6 +75,13 @@ WORKTREE_DEV_DB_PER_WORKTREE=true
 # Command run at the end of setup, e.g. npm run build for tests that need assets
 # WORKTREE_POST_SETUP_COMMAND=
 
+# Setup runs the JavaScript install and the command above in the background;
+# tests and JavaScript commands run through vendor/bin/worktree wait for them.
+# WORKTREE_JS_IN_BACKGROUND=true
+
+# Setup starts from copies of vendor/ and node_modules in the main checkout
+# WORKTREE_COPY_DEPENDENCIES=true
+
 # Let vendor/bin/worktree <command> run in the main checkout too (e.g. for git hooks)
 # WORKTREE_MAIN_CHECKOUT_PASSTHROUGH=false
 ENV

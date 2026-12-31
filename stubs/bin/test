@@ -28,6 +28,9 @@ source "$SCRIPT_DIR/_worktree-lib.sh"
 # ---------------------------------------------------------------------------
 load_worktree_config
 require_worktree
+# Tests can need node_modules or built assets, which setup may still be
+# installing.
+wait_for_background_setup
 TEST_COMMAND="${WORKTREE_TEST_COMMAND:-php artisan test}"
 
 # ---------------------------------------------------------------------------
