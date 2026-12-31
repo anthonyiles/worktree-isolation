@@ -14,13 +14,16 @@
   // initializeCommand creates it empty where it's missing (e.g. Codespaces,
   // which injects its own secrets) so --env-file never fails.
   "initializeCommand": "mkdir -p \"$HOME/.config/devcontainer-secrets\" && touch \"$HOME/.config/devcontainer-secrets/env\"",
-  "runArgs": ["--env-file", "${localEnv:HOME}/.config/devcontainer-secrets/env"],
+  "runArgs": ["--env-file", "${localEnv:HOME}/.config/devcontainer-secrets/env", "--name", "${localWorkspaceFolderBasename}"],
 
-  // Claude Code login, settings and history survive rebuilds. Log in once
-  // per container with `claude auth login`: Remote Control needs a full login,
-  // not a CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`.
+  // Claude Code login, settings and history live in one volume shared by all
+  // dev containers (claude-code-shared), so one `claude auth login` in any of
+  // them signs in all of them, and settings and ~/.claude/CLAUDE.md apply
+  // everywhere. History and memory stay per repo (keyed by workspace path).
+  // Remote Control needs this full login, not a CLAUDE_CODE_OAUTH_TOKEN from
+  // `claude setup-token`. Setup: ~/code/devcontainer-shared/README.md.
   "mounts": [
-    "source=claude-${devcontainerId},target=/home/vscode/.claude,type=volume"
+    "source=claude-code-shared,target=/home/vscode/.claude,type=volume"
   ],
   "containerEnv": {
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
